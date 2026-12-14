@@ -1,4 +1,5 @@
 import asyncio
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -163,12 +164,51 @@ async def test_model_cannot_clear_honeypot():
     assert result.verdict == "high_risk"
 
 
-async def test_tiny_judge_only_gets_two_signals(token):
+@pytest.mark.parametrize("version", ["v1", "v2", "v3"])
+async def test_judge_routing_and_evidence(token, version):
     model = AsyncMock()
     model.decide.return_value = Decision(verdict="safe")
-    await Orchestrator(RecordingClient(), "v2", model).run(token)
+    await Orchestrator(RecordingClient(), version, model).run(token)
     analyst, judge = model.decide.await_args_list
     assert b"check_token_security" in analyst.args[1]
-    assert judge.kwargs["tiny"]
-    assert b"check_token_security" not in judge.args[1]
+    assert not analyst.kwargs.get("tiny")
+    assert judge.kwargs["tiny"] == (version == "v3")
+    assert (b"check_token_security" in judge.args[1]) == (version != "v2")
     assert b"price_impact" in judge.args[1]
+
+
+@pytest.mark.parametrize("fail", [True, False])
+async def test_conversation_and_replay(token, fail):
+    import sentry_sdk
+
+    from chainguard.replay import Recorder
+    from mcp_server.telemetry import configure
+
+    recorder = Recorder()
+    exported = []
+
+    def collect(span, hint):
+        exported.append(span["attributes"])
+        return recorder.capture(span, hint)
+
+    configure("chainguard@v3", before_send_span=collect)
+    options = sentry_sdk.get_client().options["data_collection"]
+    assert options["gen_ai"] == {"inputs": True, "outputs": True}
+    assert not options["user_info"]
+    result = await Orchestrator(RecordingClient(fail), "v3").run(token)
+    root = exported[-1]
+    assert all(s["gen_ai.conversation.id"] == result["conversation_id"] for s in exported)
+    assert json.loads(root["gen_ai.input.messages"]) == [
+        {"role": "user", "content": "Audit token WETH (ethereum) with ChainGuard v3"}
+    ]
+    [assistant] = json.loads(root["gen_ai.output.messages"])
+    assert assistant["role"] == "assistant"
+    assert json.loads(assistant["content"]) == {
+        k: result[k] for k in ("verdict", "judge_round", "errors")
+    }
+    replay = recorder.finish()
+    assert replay["spans"][0]["name"] == "invoke_agent Orchestrator"
+    assert replay["spans"][0]["start_ms"] == 0
+    assert len(replay["spans"]) == len(exported)
+    assert "messages" not in json.dumps(replay)
+    assert not recorder.spans

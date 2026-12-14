@@ -17,6 +17,7 @@ from mcp_server.telemetry import configure
 
 from .client import RiskClient
 from .model import Decision, Model, Verdict
+from .replay import Recorder
 
 TRADE_USD = 1000
 
@@ -121,7 +122,6 @@ class RiskJudge:
         self, evidence: dict, proposal: Decision, round_no: int, budget: Budget | None
     ) -> Decision:
         with agent("Risk Judge", **{"agent.judge_round": round_no}) as span:
-            tiny = self.version == "v2"
             if assess(evidence) == "degraded":
                 span.status = "error"
                 transient = any(
@@ -129,8 +129,8 @@ class RiskJudge:
                     for row in evidence.values()
                 )
                 return Decision(verdict="degraded", retry=transient)
-            # v2's cheap judge sees just two numbers, with no security evidence.
-            if tiny:
+            # v2's lossy judge sees just two numbers, with no security evidence.
+            if self.version == "v2":
                 evidence = {
                     name: {field: evidence[name][field]} if field in evidence[name] else {}
                     for name, field in [
@@ -144,7 +144,7 @@ class RiskJudge:
                 budget.reserve(size=len(context), calls=int(self.model is not None))
             rule = assess(evidence)
             result = (
-                await self.model.decide("Risk Judge", context, tiny=tiny)
+                await self.model.decide("Risk Judge", context, tiny=self.version == "v3")
                 if self.model
                 else Decision(verdict=rule)
             )
@@ -176,15 +176,20 @@ class Orchestrator:
             sentry_sdk.new_trace()
             conversation = str(uuid4())
             sentry_sdk.ai.set_conversation_id(conversation)
+            title = f"Audit token {token['symbol']} ({token['chain']}) with ChainGuard {self.version}"
             with agent(
                 "Orchestrator",
                 **{
+                    "gen_ai.conversation.id": conversation,
+                    "gen_ai.input.messages": json.dumps([{"role": "user", "content": title}]),
                     "agent.version": self.version,
                     "agent.chain": token["chain"],
                     "agent.token": token["symbol"],
                 },
             ) as span:
-                budget = Budget(self.max_calls, self.max_bytes) if self.version == "v3" else None
+                budget = (
+                    Budget(self.max_calls, self.max_bytes) if self.version == "v3" else None
+                )
                 verdict = "degraded"
                 errors = {}
                 size = 0
@@ -193,7 +198,9 @@ class Orchestrator:
                         evidence, proposal = await self.analyst.run(token, budget)
                         size += len(encode(evidence))
                         errors = {
-                            name: row["error"] for name, row in evidence.items() if "error" in row
+                            name: row["error"]
+                            for name, row in evidence.items()
+                            if "error" in row
                         }
                         decision = await self.judge.review(evidence, proposal, round_no, budget)
                     except BudgetExceeded:
@@ -206,8 +213,12 @@ class Orchestrator:
                         verdict = decision.verdict
                         break
                 match = verdict == token["expected"]
+                outcome = {"verdict": verdict, "judge_round": round_no, "errors": errors}
                 span.set_attributes(
                     {
+                        "gen_ai.output.messages": json.dumps(
+                            [{"role": "assistant", "content": json.dumps(outcome)}]
+                        ),
                         "agent.ground_truth_match": match,
                         "agent.verdict": verdict,
                         "agent.judge_round": round_no,
@@ -223,11 +234,9 @@ class Orchestrator:
                     "chain": token["chain"],
                     "symbol": token["symbol"],
                     "expected": token["expected"],
-                    "verdict": verdict,
+                    **outcome,
                     "ground_truth_match": match,
-                    "judge_round": round_no,
                     "tool_payload_bytes": size,
-                    "errors": errors,
                 }
 
 
@@ -254,18 +263,27 @@ async def main():
     group.add_argument(
         "--case", type=int, choices=range(1, 31), default=1, help="1-based case number"
     )
+    group.add_argument(
+        "--cases", type=int, nargs="+", choices=range(1, 31), help="Case numbers"
+    )
     args = parser.parse_args()
-    configure(f"chainguard@{args.version}")
+    recorder = Recorder() if args.llm else None
+    configure(
+        f"chainguard@{args.version}", before_send_span=recorder.capture if recorder else None
+    )
     model = Model.from_env() if args.llm else None
     pipeline = Orchestrator(
         RiskClient(args.url), args.version, model, args.max_calls, args.max_bytes
     )
-    selected = cases() if args.all else [cases()[args.case - 1]]
+    dataset = cases()
+    selected = dataset if args.all else [dataset[i - 1] for i in args.cases or [args.case]]
     try:
         for index, token in enumerate(selected):
             if index:
                 await asyncio.sleep(args.interval)
             report = await pipeline.run(token)
+            if recorder:
+                report.update(recorder.finish())
             print(json.dumps(report), flush=True)
     finally:
         if model:

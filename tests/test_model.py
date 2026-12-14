@@ -51,3 +51,59 @@ async def test_model_usage_and_cost(tiny, cost, spans):
         assert "gen_ai.cost.total_tokens" not in attrs
     else:
         assert attrs["gen_ai.cost.total_tokens"] == cost
+
+
+@pytest.mark.parametrize("tiny,rate", [(False, 0.15), (True, 0.075)])
+async def test_gemini_messages_usage_and_estimates(tiny, rate, spans):
+    model = "gemini-3.6-flash" if tiny else "gemini-3.8-flash"
+    sent = {}
+    reply = {"role": "assistant", "content": '{"verdict":"high_risk","retry":false}'}
+
+    def completion(request):
+        sent.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "completion",
+                "object": "chat.completion",
+                "created": 100,
+                "model": model,
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+                "choices": [{"index": 0, "finish_reason": "stop", "message": reply}],
+            },
+        )
+
+    async with AsyncOpenAI(
+        api_key="unused",
+        base_url="https://example.org/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(completion)),
+    ) as client:
+        await Model(client, "gemini-3.8-flash", "gemini-3.6-flash").decide(
+            "Risk Judge", b'{"sell_tax":0.2}', tiny=tiny
+        )
+    attrs = spans[-1].get_attributes()
+    assert sent["reasoning_effort"] == "minimal"
+    assert attrs["gen_ai.system"] == attrs["gen_ai.provider.name"] == "google_gemini"
+    assert attrs["gen_ai.request.model"] == attrs["gen_ai.response.model"] == model
+    assert json.loads(attrs["gen_ai.input.messages"]) == sent["messages"]
+    assert json.loads(attrs["gen_ai.output.messages"]) == [reply]
+    assert attrs["agent.cost_source"] == "estimated_published_rate_usd"
+    for field, tokens, dollars in [
+        ("input", 100, 100 * rate),
+        ("output", 20, 20 * rate * 4),
+        ("total", 120, 180 * rate),
+    ]:
+        assert attrs[f"gen_ai.usage.{field}_tokens"] == tokens
+        assert attrs[f"gen_ai.cost.{field}_tokens"] == pytest.approx(dollars / 1_000_000)
+
+
+@pytest.mark.parametrize("cost", [0, 0.000123])
+def test_reported_cost_wins_over_gemini_estimate(cost):
+    from types import SimpleNamespace
+
+    from chainguard.model import cost_attributes
+
+    assert cost_attributes("gemini-3.8-flash", SimpleNamespace(cost=cost)) == {
+        "gen_ai.cost.total_tokens": cost,
+        "agent.cost_source": "provider",
+    }

@@ -2,6 +2,24 @@
 
 ChainGuard asks whether a $1,000 trade has enough evidence to clear a small set of risk checks. An Orchestrator runs an Analyst and a skeptical Risk Judge against an independent Streamable HTTP MCP server. All four data providers work without API keys. No wallets or trades are involved.
 
+## Live Gemini benchmark · 2026-12-14
+
+Open the [interactive trace replay](docs/index.html) locally or serve `docs/` with GitHub Pages. The file embeds the [summary](benchmarks/summary_live_llm.json) and recorded client spans. Select WETH, WEALTH or TKINU, play both versions on a shared time scale, and use **Tools only** to see the four MCP calls. Selecting a span shows its measurements. The dashboard needs no network connection or keys.
+
+Across 12 matched cases on Ethereum, BSC, Solana and Base, **v3 reduced evidence bytes by 99.028964%, model tokens by 98.766058% and estimated USD cost by 98.962601%** relative to v1. Totals include all rounds and cases where a tool failure stopped inference. The gateway reported token usage. The prices below use the configured rate estimates.
+
+| Live run | Evidence bytes | Chats | Input tokens | Output tokens | Total tokens | Estimated USD | Label matches | TKINU caught |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [v1](benchmarks/results_live_llm_v1.jsonl) | 611,409 | 24 | 666,182 | 543 | 666,725 | $0.1002531 | 11/12 (91.67%) | 0/1 |
+| [v2](benchmarks/results_live_llm_v2.jsonl) | 5,565 | 26 | 6,315 | 1,875 | 8,190 | $0.00207225 | 12/12 (100%) | 0/1 |
+| [v3](benchmarks/results_live_llm_v3.jsonl) | 5,937 | 22 | 7,913 | 314 | 8,227 | $0.001040025 | 12/12 (100%) | 1/1 |
+
+**TKINU exposed a silent failure.** The liquidity lookup succeeded over HTTP but returned no usable pool. v1 treated that response as OK and returned `high_risk`. v2 reached `degraded` after two rounds without reporting the empty response. v3 explicitly recorded `get_pool_liquidity: empty_200`, returned `degraded` in one round and skipped both model calls. A catch requires both the error and the degraded verdict. The 100% catch rate represents one observed case.
+
+WETH and WEALTH kept their respective `safe` and `high_risk` verdicts. For WETH alone the payload fell from 70,484 to 504 bytes and total tokens from 78,071 to 751. Gateway latency varied. WETH took 13.57 seconds in v1 and 14.59 seconds in v3.
+
+The 12-case v1 and v3 runs took 4m01s and 4m13s, exceeding the three-minute threshold for expanding to 30. The runs overlapped, and GeckoTerminal sometimes returned 429, triggering the DexScreener fallback. Two v2 requests hit the original 25-second timeout. The table uses complete reruns of TKINU and WBNB with a 60-second timeout. The [two original attempts](benchmarks/timeouts_live_llm_v2.jsonl) are preserved separately and excluded from the totals. Actual billed spend may include those attempts.
+
 ## Run locally
 
 Use Python 3.12+ and uv. The first terminal runs the providers' smoke test and starts the MCP server on loopback.
@@ -28,23 +46,49 @@ Each output line contains the conversation ID, chain, symbol, expected and actua
 
 ## Trace live model calls
 
-Copy `.env.example` to a local, ignored `.env`. Set `SENTRY_DSN` for both processes. For OpenRouter, set `OPENROUTER_API_KEY`. For another OpenAI-compatible endpoint, set `OPENAI_BASE_URL`, `OPENAI_API_KEY` and the two model names. The endpoint must support JSON chat completions. Restart the server in one terminal and run the second command in another.
+Copy `.env.example` to a local, ignored `.env`. Set `SENTRY_DSN` for both processes. Set `OPENAI_BASE_URL` and `OPENAI_API_KEY` for an OpenAI-compatible gateway with JSON chat completions. The Vertex run used `CHAINGUARD_MODEL=gemini-3.8-flash` for every Analyst and the v1/v2 Judge, and `CHAINGUARD_SMALL_MODEL=gemini-3.6-flash` for the v3 Judge. Gemini uses minimal reasoning and a 2,048-token completion ceiling because reasoning consumes output tokens. The model client has no automatic retries. Without `--llm`, all decisions use local rules.
+
+Run these commands in separate terminals. The second block replaces the local live snapshot and may incur charges.
 
 ```sh
 uv run --env-file .env python -m mcp_server.server
-uv run --env-file .env python -m chainguard.pipeline --version v3 --llm
 ```
 
-By default the agents use deterministic rules. Only `--llm` sends evidence to a model and may incur charges. The default models are GPT-OSS 120B and, for the v2 judge, GPT-OSS 20B. The client disables automatic model retries. Each chat span records the requested and returned models and actual input/output token counts. When [OpenRouter returns usage.cost](https://learn.openrouter.ai/courses/first-request/read-the-response), ChainGuard records it as [gen_ai.cost.total_tokens](https://docs.sentry.io/api/explore/retrieve-an-organizations-ai-conversation/). Missing cost stays absent. Dashboard pricing for other providers depends on Sentry model support.
+```sh
+for version in v1 v2 v3; do
+  uv run --env-file .env python -m chainguard.pipeline --llm --version "$version" \
+    --cases 1 2 26 27 8 12 15 21 23 25 3 11 > "benchmarks/results_live_llm_${version}.jsonl"
+done
+uv run python -m benchmarks.summarize
+```
 
-Sentry samples 100% of benchmark traces. Prompts, model outputs and application logs are excluded from SDK collection. The client and server propagate `sentry-trace` and `baggage` through to public data requests. Use a benchmark project and avoid sensitive baggage. With no DSN the SDK runs locally. Compare the Orchestrator spans for releases `chainguard@v1`, `chainguard@v2` and `chainguard@v3`. Group by `agent.ground_truth_match` and `agent.verdict`. Drill into `agent.judge_round`, `agent.tool_payload_bytes` and `agent.empty_200_response`. The separate server release is `chainguard-mcp@v3`. Each request carries its experiment in `x-chainguard-version`, defaulting to v3.
+The CLI adds the trace ID, UTC start time and client span timings to each `--llm` row. The summary command checks that v1 and v3 cover the same cases. It requires usage and cost for every chat and refreshes the embedded dashboard data. For OpenRouter, use `https://openrouter.ai/api/v1`, `OPENROUTER_API_KEY` and the appropriate model IDs.
+
+### Cost attribution
+
+A finite, nonnegative provider `usage.cost` wins, including zero. Otherwise, [the model client](chainguard/model.py) tags Gemini estimates with `agent.cost_source=estimated_published_rate_usd`. These are fixed benchmark assumptions in USD per million tokens. Other models without provider pricing have no cost estimate.
+
+| Model | Input | Output |
+| --- | ---: | ---: |
+| `gemini-3.8-flash` | $0.15 | $0.60 |
+| `gemini-3.6-flash` | $0.075 | $0.30 |
+
+Each estimated chat records input and output USD separately under `gen_ai.cost.input_tokens` and `gen_ai.cost.output_tokens`, and their sum under `gen_ai.cost.total_tokens`. Usage attributes hold the gateway's token counts. These estimates exclude cache adjustments, discounts and gateway fees.
+
+### Sentry Explore → Agents
+
+Sentry samples all benchmark traces. SDK 3.1 rejects the legacy `send_default_pii=True` argument. [Telemetry configuration](mcp_server/telemetry.py) enables GenAI inputs and outputs with `data_collection` and disables user info, HTTP body collection and frame variables. The Orchestrator records a user title, conversation ID and structured assistant verdict. Each chat records [JSON messages, model identifiers, usage and cost](https://docs.sentry.io/api/explore/retrieve-an-organizations-ai-conversation/). A degraded case can end before inference, leaving zero chat calls and no chat cost.
+
+Use public benchmark data only. Prompts include tool evidence, including raw public provider responses in v1. A configured DSN sends these messages to Sentry. With `--llm`, the gateway also receives prompts. The committed replay omits message bodies. Logs are off. The client and server propagate `sentry-trace` and `baggage` through public data requests. Avoid sensitive baggage. With no DSN the SDK runs locally.
+
+Compare releases `chainguard@v1`, `chainguard@v2` and `chainguard@v3`. Group by `agent.ground_truth_match` and `agent.verdict`. Inspect `agent.judge_round`, `agent.tool_payload_bytes` and `agent.empty_200_response`. The separate server release is `chainguard-mcp@v3`. Each request carries the experiment in `x-chainguard-version`, defaulting to v3.
 
 ## What changes between experiments
 
 | Release | Analyst evidence | Judge and failure behavior |
 | --- | --- | --- |
 | v1 | Sequential calls with full raw JSON, including pool arrays | Empty HTTP 200 becomes ok. No budget breaker. |
-| v2 | Sequential calls with a summary retaining only mintability from security | Judge sees the proposal, liquidity and impact. With a model it has a 32-token output cap. Sell restrictions can disappear. |
+| v2 | Sequential calls with a summary retaining only mintability from security | Judge sees the proposal, liquidity and impact. Sell restrictions can disappear. |
 | v3 | Concurrent calls, strict typed data and a second validation at the client | Empty evidence marks the span as an error and yields degraded. Hard risk signals override model clearance. |
 
 The judge can request one additional Analyst round for transient failures or disagreement. Persistent uncertainty degrades. v3 bounds provider work to six seconds and each MCP call to nine seconds. Its per-case budget covers up to 12 tool/model calls and 16,384 cumulative evidence bytes across Analyst and Judge inputs. Try `--max-calls 3` to force the breaker before dispatch. This is a deterministic work limit, independent of provider billing. The Orchestrator's payload measure sums compact UTF-8 tool evidence across Analyst rounds. It excludes protocol framing and judge prompts. Raw sizes vary with pool coverage. No padding is added.
@@ -57,8 +101,8 @@ DexScreener supplies the deepest returned pair. GeckoTerminal independently supp
 
 The benchmark marks 5% impact, a pool at or below $38,000, blocked transfers or sales, blacklisting, a honeypot flag, or buy/sell tax of at least 10% as high risk. Missing required signals and provider errors degrade v3. A safe label means only that the checks cleared. Historical labels can disagree with current API responses. The offline suite pins behavior using fixtures and an in-process MCP exchange. Live runs depend on market data and rate limits.
 
-## Phoenix run on 2026-12-14
+## Earlier rules-only Phoenix run on 2026-12-14
 
 The [live v3 output](benchmarks/phoenix_v3.jsonl) records all 30 cases in dataset order with local rules and no model or Sentry credentials. It matched 26 labels. All four unindexed cases degraded. Solana RAY and USDC returned provider errors, and GoPlus lacked the required security assessment for SQUID and CPERON. These four mismatches also degraded. The concurrent provider probes shared this host's rate limits. Treat these numbers as a snapshot.
 
-In separate live WETH runs the analyst received 70,045 bytes in v1 and 503 in v3. On case 27, TKINU, v1 returned safe despite missing pools. The v3 record shows the empty responses and a degraded verdict. The v2 regression is tested with a controlled honeypot fixture so a changing external flag cannot silently alter the experiment.
+In separate rules-only WETH runs the analyst received 70,045 bytes in v1 and 503 in v3. On case 27, TKINU, v1 returned safe despite missing pools. The v3 record shows the empty responses and a degraded verdict. The v2 regression is tested with a controlled honeypot fixture so a changing external flag cannot silently alter the experiment.
