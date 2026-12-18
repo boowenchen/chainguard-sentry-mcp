@@ -2,7 +2,32 @@
 
 ChainGuard asks whether a $1,000 trade has enough evidence to clear a small set of risk checks. An Orchestrator runs an Analyst and a skeptical Risk Judge against an independent Streamable HTTP MCP server. All four data providers work without API keys. No wallets or trades are involved.
 
-## Live Gemini benchmark · 2026-12-14
+## Live Open-Weight Benchmark (26 Tokens, 4 Chains) · 2026-12-18
+
+Open the [interactive trace replay](docs/index.html) locally or on [GitHub Pages](https://boowenchen.github.io/chainguard-sentry-mcp/). The dashboard embeds both the **26-token Open-Weight cohort (78 traces)** and the **12-token Closed-Weight Gemini Flash cohort (36 traces)**—**114 live Sentry traces total**—with zero network requests or API keys required.
+
+Across **26 live tokens on Ethereum, BSC, Base, and Solana** (`benchmarks/tokens_26_openweight.json`) evaluated with tiered open-weight NVIDIA Nemotron models via OpenRouter (`nvidia/nemotron-3-ultra-550b-a55b:free` for Analyst and v1/v2 Judge; `nvidia/nemotron-3.5-lightning:free` for v3 Risk Judge), **v3 cut tool payload bytes by `99.12%`, model tokens by `98.86%`, and median end-to-end trace latency by `49.35%`** relative to v1, while lifting ground-truth accuracy from **`84.62%` (`22/26`) → `100.0%` (`26/26`)** and upgrading real cross-chain `empty_200` detection from **`0/4` → `4/4`**:
+
+| Live Open-Weight Run | Evidence bytes | Chats | Input tokens | Output tokens | Total tokens | Median trace | Provider USD | Label matches | Cross-chain `empty_200` caught |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [v1](benchmarks/results_openweight_v1.jsonl) | 1,427,747 | 52 | 1,583,024 | 764 | 1,583,788 | 6.39s | $0.00 | 22/26 (84.62%) | 0/4 |
+| [v2](benchmarks/results_openweight_v2.jsonl) | 11,645 | 56 | 14,714 | 824 | 15,538 | 4.47s | $0.00 | 24/26 (92.31%) | 0/4 |
+| [v3](benchmarks/results_openweight_v3.jsonl) | **12,630** | **44** | **17,356** | **726** | **18,082** | **3.24s** | **$0.00** | **26/26 (100%)** | **4/4** |
+
+**Four real cross-chain `empty_200` silent failures caught (`4/4`):** `ANY` (Ethereum), `WOM` (BSC), `LESTER` (Base), and `MVLLX` (Solana) all returned `HTTP 200 OK` with empty liquidity pool arrays (`[]`). In `v1`, **`WOM` (`bsc`, trace `4e9f81621453460bb7989916c27bbfa1`) suffered a live false-safe verdict**—the 550B model stamped a zero-liquidity token as `safe` while Sentry logged zero errors! In `v2`, `LESTER` and `MVLLX` triggered 2-round retry loops (4 LLM calls each) without reporting `empty_200`. In `v3`, all four short-circuited in `0.76s–1.20s` with explicit `empty_200` span errors and **0 LLM tokens burned**.
+
+### Open-Weight vs. Closed-Weight Comparison (Live in Sentry `Models`)
+
+On the **9 identical matched tokens** (`WETH`, `USDC`, `UNI`, `WBNB`, `CAKE`, `AERO`, `WSOL`, `WEALTH`, `KOKO`) run through `v3`:
+
+| Tiered Model Pair (`v3`) | Cohort | Matched-9 Accuracy | Matched-9 Median Trace | Matched-9 Median Chat | Matched-9 Cost (USD) | Full Cohort Accuracy | Full Cohort `empty_200` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Open-Weight**: `nemotron-3-ultra-550b-a55b:free` + `nemotron-3.5-lightning:free` | 26 tokens (78 traces) | `9/9 (100%)` | **`3.82s` (`3.28×` faster)** | **`1.13s` (`5.13×` faster)** | **`$0.00` (provider)** | `26/26 (100%)` | **`4/4`** |
+| **Closed-Weight**: `gemini-3.8-flash` + `gemini-3.6-flash` (Vertex) | 12 tokens (36 traces) | `9/9 (100%)` | `12.56s` | `5.78s` | `$0.00086` (est.) | `12/12 (100%)` | `1/1` (`TKINU`) |
+
+> **Open-weight tracing catch:** By default, OpenRouter's `nvidia/nemotron-3.5-lightning:free` spent `586` hidden reasoning tokens (`5.26s`) to emit a 14-token JSON verdict. Disabling reasoning (`reasoning: {"effort": "none"}`) in `chainguard/model.py` dropped single-call latency to **`0.48s` (`11×` faster)** and output to `14–18` tokens with `100%` schema compliance.
+
+## Live Gemini Flash Benchmark (12 Tokens, 4 Chains) · 2026-12-14
 
 Open the [interactive trace replay](docs/index.html) locally or serve `docs/` with GitHub Pages. The file embeds the [summary](benchmarks/summary_live_llm.json) and recorded client spans. Select WETH, WEALTH or TKINU, play both versions on a shared time scale, and use **Tools only** to see the four MCP calls. Selecting a span shows its measurements. The dashboard needs no network connection or keys.
 

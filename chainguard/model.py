@@ -45,6 +45,15 @@ class Decision(BaseModel):
     retry: bool = False
 
 
+def _extract_json(content: str) -> str:
+    text = content.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 3 and lines[-1].strip() == "```":
+            return "\n".join(lines[1:-1]).strip()
+    return text
+
+
 class Model:
     def __init__(self, client: AsyncOpenAI, model: str, small: str):
         self.client = client
@@ -91,6 +100,10 @@ class Model:
             # Gemini counts reasoning against the completion limit, even for tiny JSON.
             limit = 2048
             options["reasoning_effort"] = "minimal"
+        elif model.startswith("nvidia/nemotron-"):
+            # Open-weight Nemotron models emit reasoning tokens by default unless disabled.
+            limit = 256 if tiny else 512
+            options["extra_body"] = {"reasoning": {"effort": "none"}}
         with sentry_sdk.start_span(
             name=f"chat {model}",
             attributes={
@@ -131,4 +144,4 @@ class Model:
                     }
                 )
                 span.set_attributes(cost_attributes(model, usage))
-            return Decision.model_validate_json(content)
+            return Decision.model_validate_json(_extract_json(content))

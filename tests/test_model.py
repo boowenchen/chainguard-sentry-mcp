@@ -107,3 +107,48 @@ def test_reported_cost_wins_over_gemini_estimate(cost):
         "gen_ai.cost.total_tokens": cost,
         "agent.cost_source": "provider",
     }
+
+
+async def test_openweight_nemotron_disables_reasoning_and_strips_fences(spans):
+    sent = {}
+
+    def completion(request):
+        sent.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "or-free-1",
+                "object": "chat.completion",
+                "created": 100,
+                "model": "nvidia/nemotron-3.5-lightning:free",
+                "usage": {"prompt_tokens": 80, "completion_tokens": 16, "total_tokens": 96, "cost": 0},
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": '```json\n{"verdict":"high_risk","retry":false}\n```',
+                        },
+                    }
+                ],
+            },
+        )
+
+    async with AsyncOpenAI(
+        api_key="unused",
+        base_url="https://openrouter.ai/api/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(completion)),
+    ) as client:
+        decision = await Model(
+            client,
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "nvidia/nemotron-3.5-lightning:free",
+        ).decide("Risk Judge", b'{"sell_tax":0.2}', tiny=True)
+    assert decision.verdict == "high_risk"
+    assert sent["reasoning"] == {"effort": "none"}
+    assert sent["max_tokens"] == 256
+    attrs = spans[-1].get_attributes()
+    assert attrs["gen_ai.provider.name"] == "openrouter"
+    assert attrs["gen_ai.cost.total_tokens"] == 0.0
+    assert attrs["agent.cost_source"] == "provider"

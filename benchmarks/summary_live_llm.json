@@ -31,6 +31,11 @@
       "cost_usd": 0.1002531,
       "cost_sources": [
         "estimated_published_rate_usd"
+      ],
+      "median_trace_ms": 11932.182,
+      "median_chat_ms": 5498.028,
+      "models": [
+        "gemini-3.8-flash"
       ]
     },
     "v2": {
@@ -47,6 +52,11 @@
       "cost_usd": 0.00207225,
       "cost_sources": [
         "estimated_published_rate_usd"
+      ],
+      "median_trace_ms": 20581.52,
+      "median_chat_ms": 8335.913,
+      "models": [
+        "gemini-3.8-flash"
       ]
     },
     "v3": {
@@ -63,13 +73,20 @@
       "cost_usd": 0.001040025,
       "cost_sources": [
         "estimated_published_rate_usd"
+      ],
+      "median_trace_ms": 10710.564,
+      "median_chat_ms": 6356.657,
+      "models": [
+        "gemini-3.6-flash",
+        "gemini-3.8-flash"
       ]
     }
   },
   "v1_to_v3_reduction_pct": {
     "tool_payload_bytes": 99.028964,
     "total_tokens": 98.766058,
-    "cost_usd": 98.962601
+    "cost_usd": 98.962601,
+    "median_trace_ms": 10.23801
   },
   "tkinu": {
     "v1": {

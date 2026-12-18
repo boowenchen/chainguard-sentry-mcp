@@ -22,8 +22,8 @@ from .replay import Recorder
 TRADE_USD = 1000
 
 
-def cases() -> list[dict]:
-    return json.loads(files("benchmarks").joinpath("tokens_30.json").read_text())
+def cases(dataset: str = "tokens_30.json") -> list[dict]:
+    return json.loads(files("benchmarks").joinpath(dataset).read_text())
 
 
 def agent(name: str, **attrs):
@@ -258,15 +258,21 @@ async def main():
     parser.add_argument(
         "--interval", type=float, default=6.2, help="Pause between live cases in seconds"
     )
+    parser.add_argument(
+        "--dataset",
+        default="tokens_30.json",
+        help="Benchmark dataset filename inside benchmarks/",
+    )
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--all", action="store_true", help="Run all 30 cases")
-    group.add_argument(
-        "--case", type=int, choices=range(1, 31), default=1, help="1-based case number"
-    )
-    group.add_argument(
-        "--cases", type=int, nargs="+", choices=range(1, 31), help="Case numbers"
-    )
+    group.add_argument("--all", action="store_true", help="Run all cases in the dataset")
+    group.add_argument("--case", type=int, default=1, help="1-based case number")
+    group.add_argument("--cases", type=int, nargs="+", help="Case numbers")
     args = parser.parse_args()
+    dataset = cases(args.dataset)
+    if not args.all:
+        indices = args.cases or [args.case]
+        if any(i < 1 or i > len(dataset) for i in indices):
+            parser.error(f"Case numbers must be between 1 and {len(dataset)}")
     recorder = Recorder() if args.llm else None
     configure(
         f"chainguard@{args.version}", before_send_span=recorder.capture if recorder else None
@@ -275,7 +281,6 @@ async def main():
     pipeline = Orchestrator(
         RiskClient(args.url), args.version, model, args.max_calls, args.max_bytes
     )
-    dataset = cases()
     selected = dataset if args.all else [dataset[i - 1] for i in args.cases or [args.case]]
     try:
         for index, token in enumerate(selected):
